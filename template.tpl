@@ -454,7 +454,7 @@ const getContainerVersion = require('getContainerVersion');
 
 
 
-const TEMPLATE_VERSION = '2.8';
+const TEMPLATE_VERSION = '2.9';
 
 
 
@@ -804,6 +804,8 @@ function getEventParams(eventName) {
   const order = data.order || {};
   
   let params = {};
+  
+  params.sem_id = data.id;
   
   if (data.url) {
     params.event_url = data.url;
@@ -1353,6 +1355,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK"
     };
 
@@ -1381,6 +1384,7 @@ scenarios:
 
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK"
     };
 
@@ -1395,6 +1399,7 @@ scenarios:
     assertApi('callInWindow').wasCalled();
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK"
     };
 
@@ -1456,6 +1461,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
 
       "order_id": "T_123",
@@ -1501,6 +1507,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
 
       "order_id": "T_123",
@@ -1548,6 +1555,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       "order_id": "T_123",
       "value": 0,
@@ -1578,6 +1586,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency": "CZK",
       'content_type': 'page',
       'contents': [{
@@ -1598,6 +1607,7 @@ scenarios:
 
     expectedContent.quantity = 1;
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       'value': 3718.18,
       'content_type': 'product',
@@ -1624,6 +1634,7 @@ scenarios:
     expectedContent.id = "12345";
     expectedContent.quantity = 1;
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       'value': 3718.18,
       'content_type': 'product',
@@ -1640,6 +1651,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       "value": 11154.54,
       'content_type': 'product',
@@ -1656,6 +1668,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       "value": 11154.54,
       'content_type': 'product',
@@ -1674,6 +1687,7 @@ scenarios:
 
     expectedContent.id = "12345";
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       "value": 11154.54,
       'content_type': 'product',
@@ -1692,6 +1706,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       "value": 11.22,
       "predicted_ltv": 88.99
@@ -1710,6 +1725,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       "value": 11.22
     };
@@ -1724,6 +1740,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       'content_type': 'product',
       'contents': [],
@@ -1746,6 +1763,7 @@ scenarios:
 
     expectedContent.quantity = 1;
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       "value":3718.18,
       'content_type': 'search',
@@ -1763,6 +1781,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "event_url": "https://www.sabatka.net/cs",
       "contents": [{
         "content_name": "Seznam SEM template finally approved",
@@ -1778,6 +1797,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency":"CZK",
       "foo": "bar"
     };
@@ -2052,6 +2072,7 @@ scenarios:
     runCode(mockData);
 
     let expectedParams = {
+      "sem_id": 12345,
       "currency": "CZK",
       'content_type': 'product',
       'contents': [{
