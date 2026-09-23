@@ -4,11 +4,14 @@ documentation: "https://www.sabatka.net/cs/seznam-sem-gtm-template/"
 versions:
   # Latest version  
 
-  - sha: e72cdd6a932a82f5c9f176b525e04447a4dcb1ac
-    changeNotes: "v2.8: Major refactoring and bugfixes - script loading, consents, evaluating product values"
+  - sha: d387d3f1894f3982a89bc45773a6a1a4c90a8adf
+    changeNotes: "v2.9: Fix - support for multiple tracking IDs on one site"
     
 
   # Older versions
+  - sha: e72cdd6a932a82f5c9f176b525e04447a4dcb1ac
+    changeNotes: "v2.8: Major refactoring and bugfixes - script loading, consents, evaluating product values"
+  
   - sha: ba193eaaffa0f1cb2980f3a2d3d601ccfb85ed39
     changeNotes: "v2.7: Update product assert warnings - accepts unit_price=0"
   
