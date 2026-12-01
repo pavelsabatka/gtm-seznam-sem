@@ -4,11 +4,14 @@ documentation: "https://www.sabatka.net/cs/seznam-sem-gtm-template/"
 versions:
   # Latest version  
 
-  - sha: d387d3f1894f3982a89bc45773a6a1a4c90a8adf
-    changeNotes: "v2.9: Fix - support for multiple tracking IDs on one site"
+  - sha: XXXXXX
+    changeNotes: "v2.10: Multiple IDs can be submitted in SEM ID field, user object accepts user-provided data variable"
     
 
   # Older versions
+  - sha: d387d3f1894f3982a89bc45773a6a1a4c90a8adf
+    changeNotes: "v2.9: Fix - support for multiple tracking IDs on one site"
+  
   - sha: e72cdd6a932a82f5c9f176b525e04447a4dcb1ac
     changeNotes: "v2.8: Major refactoring and bugfixes - script loading, consents, evaluating product values"
   

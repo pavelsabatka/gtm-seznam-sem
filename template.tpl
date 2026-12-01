@@ -44,6 +44,13 @@ ___TEMPLATE_PARAMETERS___
     "valueValidators": [
       {
         "type": "NON_EMPTY"
+      },
+      {
+        "type": "REGEX",
+        "args": [
+          "^[a-z0-9]{24}(,\\s*[a-z0-9]{24})*$"
+        ],
+        "errorMessage": "Must be one or multiple SEM IDs splitted by comma."
       }
     ]
   },
@@ -372,7 +379,7 @@ ___TEMPLATE_PARAMETERS___
   {
     "type": "GROUP",
     "name": "userDataGroup",
-    "displayName": "User Data",
+    "displayName": "User Data (Custom or User Provided Data)",
     "groupStyle": "ZIPPY_OPEN_ON_PARAM",
     "subParams": [
       {
@@ -454,19 +461,16 @@ const getContainerVersion = require('getContainerVersion');
 
 
 
-const TEMPLATE_VERSION = '2.9';
+const TEMPLATE_VERSION = '2.10';
 
 
 
 /**
  * Constant definition
  */
-const CACHE_TOKEN = 'seznam_sem_' + data.id;
-const CONFIG_WAS_CALLED = 'CONFIG_WAS_CALLED_'+data.id;
-const LAST_SEM_CONSENT_SNAPSHOT = 'LAST_SEM_CONSENT_SNAPSHOT_'+data.id;
-const CONSENT_LISTENERS_INITED = 'CONSENT_LISTENERS_INITED_'+data.id;
-const USER_DATA = 'USER_DATA_'+data.id;
-
+const USER_DATA = 'USER_DATA';
+const CONFIG_WAS_CALLED = 'CONFIG_WAS_CALLED';
+const LAST_SEM_CONSENT_SNAPSHOT = 'LAST_SEM_CONSENT_SNAPSHOT';
 
 
 
@@ -552,52 +556,102 @@ function getConsentObject() {
 
 
 /**
- * Initiates params object and prepares generic hit params
+ * Splits a comma-separated string of Seznam SEM IDs into an array of trimmed IDs.
+ * Empty items (e.g. "a,,b" or a trailing comma) are dropped.
  *
- * @return object params
+ * @param {*} ids - e.g. "abc123, def456,ghi789"
+ * @returns {Array<string>} e.g. ["abc123", "def456", "ghi789"]
  */
-function callSEMConfig() {
+let semIds = false;
+function getSeznamIds() {
+  if (!semIds) {
+    const ids = data.id;
+    if (ids === undefined || ids === null) {
+      semIds = [];
+    } else {
+      semIds = makeString(ids)
+        .split(',')
+        .map(function (id) { return id.trim(); })
+        .filter(function (id) { return id.length > 0; });
+    }
+  }
+  return semIds;
+}
+
+
+
+
+/**
+ * Consent listener callback. Implements the documented updateConsent command.
+ * GTM calls the listener once per changed consent type, so the snapshot makes
+ * sure one banner click results in exactly one updateConsent call.
+ * @see https://napoveda.sklik.cz/merici-skripty/seznam-event-measurement/konfigurace-sem/consent-a-sprava-souhlasu/
+ *
+ * @return void
+ */
+function callUpdateConsent() {
 
   const consentStatus = getConsentObject();
-  
   const adStorage = consentStatus.ad_storage === 'granted' ? '1' : '0';
   const adPersonalization = consentStatus.ad_personalization === 'granted' ? '1' : '0';
   const adUserData = consentStatus.ad_user_data === 'granted' ? '1' : '0';
   const currentConsentSnapshot = adStorage + adPersonalization + adUserData;
-  const lastConsentSnapshot = templateStorage.getItem(LAST_SEM_CONSENT_SNAPSHOT);
-  
-  
+  const lastConsentSnapshot = templateStorage.getItem(LAST_SEM_CONSENT_SNAPSHOT) || '';
+
   if (currentConsentSnapshot === lastConsentSnapshot) {
-    // Pokud už jsou listenery nastaveny, prostě vyskočíme
-    if (templateStorage.getItem(CONSENT_LISTENERS_INITED) && templateStorage.getItem(CONFIG_WAS_CALLED)) {
-      return;
-    }
+    return;
   }
-  
-  templateStorage.setItem(CONFIG_WAS_CALLED, true);
+
   templateStorage.setItem(LAST_SEM_CONSENT_SNAPSHOT, currentConsentSnapshot);
-  
-  
-  // init consent listeners
-  if (!templateStorage.getItem(CONSENT_LISTENERS_INITED)) {
-    templateStorage.setItem(CONSENT_LISTENERS_INITED, true);
-    addConsentListener('ad_storage', callSEMConfig);
-    addConsentListener('ad_personalization', callSEMConfig);
-    addConsentListener('ad_user_data', callSEMConfig);
+
+  log('Seznam SEM: calling updateConsent with params', consentStatus);
+  callInWindow('SEM', 'updateConsent', {
+    'consent_mode': consentStatus
+  });
+
+  // User data collected while ad_user_data was denied are stored but were never
+  // sent - flush them once the user grants ad_user_data (snapshot: 3rd char).
+  const adUserDataWasDenied = lastConsentSnapshot.charAt(2) !== '1';
+  if (adUserDataWasDenied && consentStatus.ad_user_data === 'granted') {
+    updateUserData();
   }
+}
+
+
+
+
+/**
+ * Calls config and initiates listeners if needed
+ *
+ * @param id string
+ * @return void
+ */
+function callSEMConfig() {
+
+  // call config only once
+  if (templateStorage.getItem(CONFIG_WAS_CALLED)) {
+    return;
+  }
+  templateStorage.setItem(CONFIG_WAS_CALLED, true);
+
+
+  const consentStatus = getConsentObject();
+  const adStorage = consentStatus.ad_storage === 'granted' ? '1' : '0';
+  const adPersonalization = consentStatus.ad_personalization === 'granted' ? '1' : '0';
+  const adUserData = consentStatus.ad_user_data === 'granted' ? '1' : '0';
+  const currentConsentSnapshot = adStorage + adPersonalization + adUserData;
+  templateStorage.setItem(LAST_SEM_CONSENT_SNAPSHOT, currentConsentSnapshot);
+
+  addConsentListener('ad_storage', callUpdateConsent);
+  addConsentListener('ad_personalization', callUpdateConsent);
+  addConsentListener('ad_user_data', callUpdateConsent);
   
   
   let configData = {
-    'sem_id': data.id,
+    'sem_id': getSeznamIds()[0],
     'event_type': 'rtgconv',
     'event_source': 'web',
-    'consent_mode': {
-      'ad_storage': consentStatus.ad_storage,
-      'ad_user_data': consentStatus.ad_user_data,
-      'ad_personalization': consentStatus.ad_personalization,
-      'analytics_storage': consentStatus.analytics_storage,
-      'functionality_storage': consentStatus.functionality_storage,
-    },
+    'consent_mode': consentStatus,
     'api': {
       'name': 'GTM_T',
       'template_version': 't'+TEMPLATE_VERSION+'-c'+getContainerVersion().version
@@ -700,27 +754,35 @@ function countProductValue(products) {
 
 
 /**
- * Adds user data to user object.
+ * Builds the user data object for SEM('updateUserData').
+ * Accepts: template fields, a custom user object, the GTM "User-Provided Data"
+ * variable (address as an array of objects) and the gtag enhanced-conversions
+ * shape (address as a single object, first_name / last_name on top level).
  *
- * @return object params
+ * @return object|false
  */
 function getUserData() {
   const user = data.user || {};
+
+  // address: GTM UPD variable -> array of objects, gtag shape -> single object
+  let addr = user.address || {};
+  if (getType(addr) === 'array') addr = addr.length ? addr[0] : {};
+  if (getType(addr) !== 'object') addr = {};
+
   let userData = {
     'em': data.userEmail || user.email || user.em,
-    'ph': data.userPhone || user.phone || user.ph,
-    'fn': user.fname || user.fn,
-    'ln': user.lname || user.ln,
+    'ph': data.userPhone || user.phone_number || user.phone || user.ph,
+    'fn': user.first_name || user.fname || user.fn || addr.first_name,
+    'ln': user.last_name || user.lname || user.ln || addr.last_name,
     'ge': user.g || user.ge || user.gender,
-    'ct': user.city,
-    'sr': user.street,
-    'region': user.region,
-    'zp': user.postalCode || user.zip,
-    'country': user.countryCode,
+    'ct': user.city || addr.city,
+    'sr': user.street || addr.street,
+    'region': user.region || addr.region,
+    'zp': user.postalCode || user.postal_code || user.zip || addr.postal_code,
+    'country': user.countryCode || user.country || addr.country,
     'db': user.birth || user.birthDate,
     'subscription_id': user.subscription || user.subscriptionId
   };
-  
 
   // Remove undefined data
   const keys = Object.keys(userData);
@@ -805,7 +867,7 @@ function getEventParams(eventName) {
   
   let params = {};
   
-  params.sem_id = data.id;
+  params.sem_id = getSeznamIds();
   
   if (data.url) {
     params.event_url = data.url;
@@ -919,7 +981,8 @@ function getEventParams(eventName) {
     case 'Donate':
     case 'Schedule':
     case 'SubmitApplication':
-      // nothing to do
+      // docs: no required params, value + currency are optional
+      params.value = data.value;
       break;
   }
 
@@ -989,9 +1052,15 @@ function getEventId(eventName, eventParams) {
 
 /* *********** LOAD SCRIPT & INIT SENDING *********** */
 
+// always load script only for the first SEM ID
+var loadid = templateStorage.getItem('LOAD_ID');
+if (!loadid) {
+  loadid = getSeznamIds()[0];
+  templateStorage.setItem('LOAD_ID', loadid);
+}
 
 
-injectScript('https://l.seznam.cz/sul.js?id=' + data.id,
+injectScript('https://l.seznam.cz/sul.js?id=' + loadid,
   () => {
     // event data
     const eventName = data.eventName;
@@ -1018,7 +1087,7 @@ injectScript('https://l.seznam.cz/sul.js?id=' + data.id,
     log('Seznam SEM: javascript library cannot be loaded');
     data.gtmOnFailure();
   },
-  CACHE_TOKEN
+  "SEM_CACHE_TOKEN" // cachce token
 );
 
 
@@ -1336,108 +1405,62 @@ ___WEB_PERMISSIONS___
 ___TESTS___
 
 scenarios:
-- name: Basic Test - Success was called
+- name: Basic - load failure and success
   code: |-
-    runCode(mockData);
-    assertApi('injectScript').wasCalled();
-    assertApi('gtmOnSuccess').wasCalled();
-- name: Basic Test - Failure was called
-  code: |-
+    // NOTE: assertApi counters are cumulative for the whole scenario, so the
+    // block with wasNotCalled() must run first.
+
+    // failure path: sul js cannot be loaded -> gtmOnFailure, nothing sent
     loadScriptImidiately = false;
     runCode(mockData);
     assertApi('gtmOnSuccess').wasNotCalled();
-
     failScriptLoad();
     assertApi('gtmOnFailure').wasCalled();
     assertApi('callInWindow').wasNotCalled();
-- name: Basic - PageView was sent
-  code: |-
+
+    // success path: script loaded, config + PageView sent
+    resetRun();
     runCode(mockData);
-
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK"
-    };
-
-    assertHitWasSent('PageView', expectedParams);
-- name: Script Load Immediately - With Consent
+    assertApi('injectScript').wasCalled();
+    assertApi('gtmOnSuccess').wasCalled();
+    assertHitWasSent('PageView', { "sem_id": ["12345"], "currency": "CZK" });
+- name: Script load timing and consent state in config
   code: |-
+    // loaded immediately, consent granted
     runCode(mockData);
+    assertThat(SEM[0].command, 'First command must be config').isEqualTo('config');
+    assertThat(SEM[0].params.consent_mode, 'Config must report granted consent').isEqualTo(allConsent('granted'));
+    assertHitWasSent('PageView', { "sem_id": ["12345"], "currency": "CZK" });
 
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-    assertThat(SEM[0].params.consent_mode, 'Config must report granted consent').isEqualTo({
-      'ad_storage': 'granted',
-      'ad_user_data': 'granted',
-      'ad_personalization': 'granted',
-      'analytics_storage': 'granted',
-      'functionality_storage': 'granted'
-    });
-- name: Script Load Immediately - Without Consent
-  code: |-
-    consentStatus.ad_storage = 'denied';
-    consentStatus.ad_personalization = 'denied';
-    consentStatus.ad_user_data = 'denied';
-    consentStatus.analytics_storage = 'denied';
-
-
+    // loaded immediately, consent denied -> still config + track
+    resetRun();
+    consentStatus = allConsent('denied');
     runCode(mockData);
+    assertThat(SEM[0].params.consent_mode, 'Config must report denied consent').isEqualTo(allConsent('denied'));
+    assertHitWasSent('PageView', { "sem_id": ["12345"], "currency": "CZK" });
 
-
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK"
-    };
-
-    assertHitWasSent('PageView', expectedParams);
-- name: Script Loaded Later - With Consent - Then Loaded
-  code: |-
+    // loaded later, consent granted -> nothing leaves before the library is ready
+    resetRun();
     loadScriptImidiately = false;
     runCode(mockData);
-
-    assertApi('callInWindow').wasNotCalled();
+    assertThat(SEM.length, 'Nothing may be sent before sul js is loaded').isEqualTo(0);
     loadScriptCallback();
-    assertApi('callInWindow').wasCalled();
+    assertHitWasSent('PageView', { "sem_id": ["12345"], "currency": "CZK" });
 
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK"
-    };
-
-    assertHitWasSent('PageView', expectedParams);
-- name: Script Loaded Later - Without Consent
-  code: |-
-    // Tag fires before sul js is loaded and without any consent.
+    // loaded later, consent denied
+    resetRun();
     loadScriptImidiately = false;
-
-    consentStatus.ad_storage = 'denied';
-    consentStatus.ad_user_data = 'denied';
-    consentStatus.ad_personalization = 'denied';
-    consentStatus.analytics_storage = 'denied';
-    consentStatus.functionality_storage = 'denied';
-
+    consentStatus = allConsent('denied');
     runCode(mockData);
-
-    // nothing may leave the tag before the library is ready
-    assertApi('callInWindow').wasNotCalled();
-
-    // sul js finished loading -> queue is flushed
+    assertThat(SEM.length, 'Nothing may be sent before sul js is loaded').isEqualTo(0);
     loadScriptCallback();
-
     assertThat(SEM.length, 'Expected config -> track even without consent').isEqualTo(2);
-
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-    assertThat(SEM[0].params.consent_mode, 'Config must report denied consent').isEqualTo({
-      'ad_storage': 'denied',
-      'ad_user_data': 'denied',
-      'ad_personalization': 'denied',
-      'analytics_storage': 'denied',
-      'functionality_storage': 'denied'
-    });
-
-    assertThat(SEM[1].command, 'Second command must be "track"').isEqualTo('track');
-    assertThat(SEM[1].name, 'Event name must be PageView').isEqualTo('PageView');
+    assertThat(SEM[0].params.consent_mode).isEqualTo(allConsent('denied'));
+    assertThat(SEM[1].command).isEqualTo('track');
+    assertThat(SEM[1].name).isEqualTo('PageView');
 - name: Event Params - Purchase
   code: |-
+    // MeasureGuard-like product + custom order keys
     mockData.eventName = 'Purchase';
     mockData.contentType = 'product';
     mockData.reviewEmail = 'pavel@sabatka.net';
@@ -1450,134 +1473,72 @@ scenarios:
       'quantity': 3,
       'category': "Boty/Sportovní boty/Běžecké boty"
     }];
-    mockData.order = {
-      'id': 'T_123',
-      'value': 11154.54,
-      'shipping': 99,
-      'shipping_type': 'holub',
-      'payment': 19
-    };
+    mockData.order = { 'id': 'T_123', 'value': 11154.54, 'shipping': 99, 'shipping_type': 'holub', 'payment': 19 };
 
     runCode(mockData);
 
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-
+    assertPurchaseWasSent({
+      "sem_id": ["12345"],
+      "currency": "CZK",
       "order_id": "T_123",
       "value": 11154.54,
-    //  "event_id": "Purchase__T_123",
       "delivery_price": 99,
       "delivery_type": "holub",
       "review_email": "pavel@sabatka.net",
-
       'content_type': 'product',
       'contents': [expectedContent]
-    };
+    });
 
-
-    assertThat(SEM.length, 'Strange count of SEM calls, expected config -> updateUserData -> track PageView').isEqualTo(3);
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-
-    assertThat(SEM[1].command, 'Third command must be "updateUserData"').isEqualTo('updateUserData');
-    assertThat(SEM[1].params, 'Event params are not same').isEqualTo(expectedUserParams);
-
-    assertThat(SEM[2].command, 'Second command must be "track"').isEqualTo('track');
-    assertThat(SEM[2].name, 'Second command name must be "Purchase"').isEqualTo('Purchase');
-    assertThat(SEM[2].params, 'Event params are not same').isEqualTo(expectedParams);
-- name: Event Params - Purchase - Enhanced Ecommerce
-  code: |-
+    // GA4 ecommerce order, numbers as strings, tax
+    resetRun();
     mockData.eventName = 'Purchase';
     mockData.contentType = 'product';
     mockData.reviewEmail = 'pavel@sabatka.net';
     mockData.user = user;
     mockData.products = [product];
     mockData.order = {
-      'transaction_id': 'T_123',
-      'value': "11154.54",
-      'tax': "3.60",
-      'shipping': "99",
-      'shipping_tier': 'holub',
-      'currency': "CZK",
-      'coupon': 'SUMMER_SALE',
-      'customer_type': 'new',
-      'payment': 19
+      'transaction_id': 'T_123', 'value': "11154.54", 'tax': "3.60", 'shipping': "99",
+      'shipping_tier': 'holub', 'currency': "CZK", 'coupon': 'SUMMER_SALE', 'customer_type': 'new', 'payment': 19
     };
 
     runCode(mockData);
 
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-
+    assertPurchaseWasSent({
+      "sem_id": ["12345"],
+      "currency": "CZK",
       "order_id": "T_123",
       "value": 11154.54,
       "value_tax": 3.60,
-    //  "event_id": "Purchase__T_123",
       "delivery_price": 99,
       "delivery_type": "holub",
       "review_email": "pavel@sabatka.net",
-
       'content_type': 'product',
-      'contents': [{
-        'content_name': 'Adidas Ultraboost',
-        'content_category': 'Boty | Sportovní boty | Běžecké boty',
-        'id': 'SKU_12345',
-        'quantity': 3,
-        'unit_price': 3718.18
-      }]
-    };
+      'contents': [expectedContent]
+    });
 
-
-    assertThat(SEM.length, 'Strange count of SEM calls, expected config -> updateUserData -> track PageView').isEqualTo(3);
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-
-    assertThat(SEM[1].command, 'Third command must be "updateUserData"').isEqualTo('updateUserData');
-    assertThat(SEM[1].params, 'Event params are not same').isEqualTo(expectedUserParams);
-
-    assertThat(SEM[2].command, 'Second command must be "track"').isEqualTo('track');
-    assertThat(SEM[2].name, 'Second command name must be "Purchase"').isEqualTo('Purchase');
-    assertThat(SEM[2].params, 'Event params are not same').isEqualTo(expectedParams);
-- name: Event Params - Purchase - Zero value
-  code: |-
+    // zero value must be kept, not dropped
+    resetRun();
     mockData.eventName = 'Purchase';
     mockData.contentType = 'product';
     mockData.user = user;
     mockData.products = [product];
-    mockData.order = {
-      'id': 'T_123',
-      'value': 0,
-      'shipping': 99,
-      'shipping_type': 'holub',
-      'payment': 19
-    };
+    mockData.order = { 'id': 'T_123', 'value': 0, 'shipping': 99, 'shipping_type': 'holub', 'payment': 19 };
 
     runCode(mockData);
 
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
+    assertPurchaseWasSent({
+      "sem_id": ["12345"],
+      "currency": "CZK",
       "order_id": "T_123",
       "value": 0,
       "delivery_price": 99,
       "delivery_type": "holub",
-
       'content_type': 'product',
       'contents': [expectedContent]
-    };
-
-
-    assertThat(SEM.length, 'Strange count of SEM calls, expected config -> updateUserData -> track PageView').isEqualTo(3);
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-
-    assertThat(SEM[1].command, 'Third command must be "updateUserData"').isEqualTo('updateUserData');
-    assertThat(SEM[1].params, 'Event params are not same').isEqualTo(expectedUserParams);
-
-    assertThat(SEM[2].command, 'Second command must be "track"').isEqualTo('track');
-    assertThat(SEM[2].name, 'Second command name must be "Purchase"').isEqualTo('Purchase');
-    assertThat(SEM[2].params, 'Event params are not same').isEqualTo(expectedParams);
-- name: Event Params - ViewContent - Page
+    });
+- name: Event Params - ViewContent
   code: |-
+    // page: content name + category from fields
     mockData.eventName = 'ViewContent';
     mockData.contentType = 'page';
     mockData.contentName = "Šablona pro SEM";
@@ -1585,19 +1546,15 @@ scenarios:
 
     runCode(mockData);
 
-    let expectedParams = {
-      "sem_id": 12345,
+    assertHitWasSent('ViewContent', {
+      "sem_id": ["12345"],
       "currency": "CZK",
       'content_type': 'page',
-      'contents': [{
-        'content_name': 'Šablona pro SEM',
-        'content_category': 'Nějaká kategorie / Podkategorie'
-      }]
-    };
+      'contents': [{ 'content_name': 'Šablona pro SEM', 'content_category': 'Nějaká kategorie / Podkategorie' }]
+    });
 
-    assertHitWasSent('ViewContent', expectedParams);
-- name: Event Params - ViewContent - Product
-  code: |-
+    // product in GA4 format
+    resetRun();
     mockData.eventName = 'ViewContent';
     mockData.contentType = 'product';
     product.quantity = 1;
@@ -1606,17 +1563,16 @@ scenarios:
     runCode(mockData);
 
     expectedContent.quantity = 1;
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
+    assertHitWasSent('ViewContent', {
+      "sem_id": ["12345"],
+      "currency": "CZK",
       'value': 3718.18,
       'content_type': 'product',
       'contents': [expectedContent]
-    };
+    });
 
-    assertHitWasSent('ViewContent', expectedParams);
-- name: Event Params - ViewContent - Shoptet Product
-  code: |-
+    // product in Shoptet format, integer id
+    resetRun();
     mockData.eventName = 'ViewContent';
     mockData.contentType = 'product';
     mockData.products = [{
@@ -1626,551 +1582,466 @@ scenarios:
       'currentCategory': "Boty | Sportovní boty | Běžecké boty",
       'defaultCategory': "Boty | Sportovní boty | Běžecké boty",
       'manufacturer': 'Adidas',
-      'currency': 'CZK',
+      'currency': 'CZK'
     }];
 
     runCode(mockData);
 
     expectedContent.id = "12345";
     expectedContent.quantity = 1;
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
+    assertHitWasSent('ViewContent', {
+      "sem_id": ["12345"],
+      "currency": "CZK",
       'value': 3718.18,
       'content_type': 'product',
       'contents': [expectedContent]
-    };
-
-    assertHitWasSent('ViewContent', expectedParams);
-- name: Event Params - AddToCart
+    });
+- name: Event Params - AddToCart and product edge cases
   code: |-
+    // array of products
     mockData.eventName = 'AddToCart';
     mockData.contentType = 'product';
     mockData.products = [product];
-
     runCode(mockData);
+    assertHitWasSent('AddToCart', {
+      "sem_id": ["12345"], "currency": "CZK", "value": 11154.54,
+      'content_type': 'product', 'contents': [expectedContent]
+    });
 
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-      "value": 11154.54,
-      'content_type': 'product',
-      'contents': [expectedContent]
-    };
-
-    assertHitWasSent('AddToCart', expectedParams);
-- name: Event Params - AddToCart - Products as Object
-  code: |-
+    // single product object instead of array
+    resetRun();
     mockData.eventName = 'AddToCart';
     mockData.contentType = 'product';
-    mockData.products = product; // an object instead of array
-
+    mockData.products = product;
     runCode(mockData);
+    assertHitWasSent('AddToCart', {
+      "sem_id": ["12345"], "currency": "CZK", "value": 11154.54,
+      'content_type': 'product', 'contents': [expectedContent]
+    });
 
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-      "value": 11154.54,
-      'content_type': 'product',
-      'contents': [expectedContent]
-    };
-
-    assertHitWasSent('AddToCart', expectedParams);
-- name: Event Params - AddToCart - Product ID is Integer
-  code: |-
+    // integer product id must become a string
+    resetRun();
     mockData.eventName = 'AddToCart';
     mockData.contentType = 'product';
     product.item_id = 12345;
     mockData.products = [product];
-
     runCode(mockData);
-
     expectedContent.id = "12345";
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-      "value": 11154.54,
-      'content_type': 'product',
-      'contents': [expectedContent]
-    };
+    assertHitWasSent('AddToCart', {
+      "sem_id": ["12345"], "currency": "CZK", "value": 11154.54,
+      'content_type': 'product', 'contents': [expectedContent]
+    });
 
-    assertHitWasSent('AddToCart', expectedParams);
-- name: Event Params - StartTrial - From Fields
-  code: |-
-    mockData.eventName = 'StartTrial';
-
-    // added user data
-    mockData.predictedLtv = 88.99;
-    mockData.value = 11.22;
-
+    // product without price -> unit_price and value omitted, never NaN
+    resetRun();
+    mockData.eventName = 'AddToCart';
+    mockData.contentType = 'product';
+    mockData.products = [{ 'item_id': 'SKU_NO_PRICE', 'item_name': 'Produkt bez ceny', 'quantity': 2, 'item_category': 'Boty' }];
     runCode(mockData);
+    assertHitWasSent('AddToCart', {
+      "sem_id": ["12345"], "currency": "CZK", 'content_type': 'product',
+      'contents': [{ 'id': 'SKU_NO_PRICE', 'content_name': 'Produkt bez ceny', 'quantity': 2, 'content_category': 'Boty' }]
+    });
+    assertThat(SEM[1].params.value, 'value must be omitted, not NaN').isEqualTo(undefined);
 
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-      "value": 11.22,
-      "predicted_ltv": 88.99
-    };
-
-
-    assertHitWasSent('StartTrial', expectedParams);
-- name: Event Params - StartTrial - From User Data
-  code: |-
-    mockData.eventName = 'StartTrial';
-
-    // added user data
-    mockData.user = user;
-    mockData.value = 11.22;
-
-    runCode(mockData);
-
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-      "value": 11.22
-    };
-
-    assertThat(SEM[SEM.length-1].command, 'Second command must be "track"').isEqualTo('track');
-    assertThat(SEM[SEM.length-1].params, 'Event params are not same').isEqualTo(expectedParams);
-- name: Event Params - InitiateCheckout
-  code: |-
+    // InitiateCheckout without products
+    resetRun();
     mockData.eventName = 'InitiateCheckout';
     mockData.contentType = 'product';
-
     runCode(mockData);
-
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-      'content_type': 'product',
-      'contents': [],
-      'value': 0
-    };
-
-    assertHitWasSent('InitiateCheckout', expectedParams);
-- name: Event Params - Search
+    assertHitWasSent('InitiateCheckout', {
+      "sem_id": ["12345"], "currency": "CZK", 'content_type': 'product', 'contents': [], 'value': 0
+    });
+- name: Event Params - other events
   code: |-
+    // StartTrial with predicted LTV from field
+    mockData.eventName = 'StartTrial';
+    mockData.predictedLtv = 88.99;
+    mockData.value = 11.22;
+    runCode(mockData);
+    assertHitWasSent('StartTrial', { "sem_id": ["12345"], "currency": "CZK", "value": 11.22, "predicted_ltv": 88.99 });
+
+    // StartTrial with user object but no LTV -> no predicted_ltv
+    resetRun();
+    mockData.eventName = 'StartTrial';
+    mockData.user = user;
+    mockData.value = 11.22;
+    runCode(mockData);
+    assertThat(SEM[SEM.length-1].command).isEqualTo('track');
+    assertThat(SEM[SEM.length-1].params).isEqualTo({ "sem_id": ["12345"], "currency": "CZK", "value": 11.22 });
+
+    // Search with products
+    resetRun();
     mockData.eventName = 'Search';
     mockData.contentType = 'search';
     mockData.searchString = 'Adidas Ultra';
-    mockData.searchResultCount = 1;
-
     product.quantity = 1;
     mockData.products = [product];
-
     runCode(mockData);
-
-
     expectedContent.quantity = 1;
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-      "value":3718.18,
-      'content_type': 'search',
-      'search_string': 'Adidas Ultra',
-      'contents': [expectedContent]
-    };
+    assertHitWasSent('Search', {
+      "sem_id": ["12345"], "currency": "CZK", "value": 3718.18,
+      'content_type': 'search', 'search_string': 'Adidas Ultra', 'contents': [expectedContent]
+    });
 
-    assertHitWasSent('Search', expectedParams);
-- name: Event Params - Optional
+    // docs example: Schedule with optional value
+    resetRun();
+    mockData.eventName = 'Schedule';
+    mockData.value = 1000;
+    runCode(mockData);
+    assertHitWasSent('Schedule', { "sem_id": ["12345"], "currency": "CZK", "value": 1000 });
+
+    // Contact without value -> value must not be sent
+    resetRun();
+    mockData.eventName = 'Contact';
+    runCode(mockData);
+    assertHitWasSent('Contact', { "sem_id": ["12345"], "currency": "CZK" });
+    assertThat(SEM[1].params.value).isEqualTo(undefined);
+- name: Event Params - optional and custom params
   code: |-
+    // event_url, event_id, content name without products
     mockData.url = 'https://www.sabatka.net/cs';
     mockData.eventId = 'ARTICLE_123';
     mockData.contentName = 'Seznam SEM template finally approved';
-
     runCode(mockData);
-
-    let expectedParams = {
-      "sem_id": 12345,
+    assertHitWasSent('PageView', {
+      "sem_id": ["12345"],
       "event_url": "https://www.sabatka.net/cs",
-      "contents": [{
-        "content_name": "Seznam SEM template finally approved",
-      }],
-      "currency":"CZK"
-    };
+      "contents": [{ "content_name": "Seznam SEM template finally approved" }],
+      "currency": "CZK"
+    }, 'ARTICLE_123');
 
-    assertHitWasSent('PageView', expectedParams, 'ARTICLE_123');
-- name: Custom Params
-  code: |-
-    mockData.customParams = [{"name":"foo","value":"bar"}];
-
+    // custom params table
+    resetRun();
+    mockData.customParams = [{ "name": "foo", "value": "bar" }];
     runCode(mockData);
-
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency":"CZK",
-      "foo": "bar"
-    };
-
-    assertHitWasSent('PageView', expectedParams);
-- name: Update User Data
+    assertHitWasSent('PageView', { "sem_id": ["12345"], "currency": "CZK", "foo": "bar" });
+- name: Update User Data - custom shapes
   code: |-
-    // run first event
+    // explicit updateUserData event with full user object
     runCode(mockData);
-
-
     mockData.eventName = 'updateUserData';
     mockData.user = user;
-
     runCode(mockData);
+    assertThat(SEM.length, 'config -> track -> updateUserData').isEqualTo(3);
+    assertThat(SEM[0].command).isEqualTo('config');
+    assertThat(SEM[1].command).isEqualTo('track');
+    assertThat(SEM[2].command).isEqualTo('updateUserData');
+    assertThat(SEM[2].params).isEqualTo(expectedUserParams);
 
-    var expectedParams = {
-      "fn":"Pavel",
-      "ln":"Sabatka",
-      "ge":"m",
-      "ct":"Brno",
-      "sr":"Brnenska 1",
-      "zp":"60200",
-      "country":"CZ",
-      "db":"19800823",
-      "subscription_id":"subscription123",
-      'em': "pavel@sabatka.net",
-      'ph': "+420111222333",
-    };
-
-    assertThat(SEM.length, 'Strange count of SEM calls, expected config -> track PageView -> updateUserData').isEqualTo(3);
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-    assertThat(SEM[1].command, 'Second command must be "track"').isEqualTo('track');
-    assertThat(SEM[2].command, 'Third command must be "updateUserData"').isEqualTo('updateUserData');
-    assertThat(SEM[2].params, 'Event params are not same').isEqualTo(expectedParams);
-- name: Update User Data - Email and Phone
-  code: |-
-    // run first event
+    // email + phone from template fields only
+    resetRun();
     runCode(mockData);
-
-
     mockData.eventName = 'updateUserData';
-
     mockData.userEmail = "pavel@sabatka.net";
     mockData.userPhone = "+420111222333";
-
     runCode(mockData);
+    assertThat(SEM[2].command).isEqualTo('updateUserData');
+    assertThat(SEM[2].params).isEqualTo({ 'em': "pavel@sabatka.net", 'ph': "+420111222333" });
 
-    var expectedParams = {
-      'em': "pavel@sabatka.net",
-      'ph': "+420111222333",
-    };
-
-    assertThat(SEM.length, 'Strange count of SEM calls, expected config -> track PageView -> updateUserData').isEqualTo(3);
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-    assertThat(SEM[1].command, 'Second command must be "track"').isEqualTo('track');
-    assertThat(SEM[2].command, 'Third command must be "updateUserData"').isEqualTo('updateUserData');
-    assertThat(SEM[2].params, 'Event params are not same').isEqualTo(expectedParams);
-- name: Update User Data - Before Other Event
-  code: |-
-    // standard ViewContent event
+    // user object attached to a regular event -> updateUserData before track
+    resetRun();
     mockData.eventName = 'ViewContent';
     mockData.contentType = 'product';
     mockData.products = [{
-      'item_id': "SKU_12345",
-      'item_name': "Adidas Ultraboost",
-      'price': 3718.18,
-      'fullPrice': 4499,
-      'quantity': 1,
-      'item_category': "Boty",
-      'item_category2': "Sportovní boty",
-      'item_category3': "Běžecké boty",
-      'item_category4': false,
-      'item_category5': false
+      'item_id': "SKU_12345", 'item_name': "Adidas Ultraboost", 'price': 3718.18, 'fullPrice': 4499, 'quantity': 1,
+      'item_category': "Boty", 'item_category2': "Sportovní boty", 'item_category3': "Běžecké boty",
+      'item_category4': false, 'item_category5': false
     }];
-    // added user data
     mockData.user = user;
-
     runCode(mockData);
-
-
-    assertThat(SEM.length, 'Strange count of SEM calls, expected config -> updateUserData -> track PageView').isEqualTo(3);
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-
-    assertThat(SEM[1].command, 'Third command must be "updateUserData"').isEqualTo('updateUserData');
-    assertThat(SEM[1].params, 'Event params are not same').isEqualTo(expectedUserParams);
-
-    assertThat(SEM[2].command, 'Second command must be "track"').isEqualTo('track');
-- name: Event ID - Two queued events keep their own event IDs
+    assertThat(SEM.length, 'config -> updateUserData -> track').isEqualTo(3);
+    assertThat(SEM[0].command).isEqualTo('config');
+    assertThat(SEM[1].command).isEqualTo('updateUserData');
+    assertThat(SEM[1].params).isEqualTo(expectedUserParams);
+    assertThat(SEM[2].command).isEqualTo('track');
+- name: Update User Data - GTM and gtag shapes
   code: |-
-    // Both tags fire before sul js is loaded, so both go through the queue.
-    loadScriptImidiately = false;
-
-    let firstEvent = {
-      'id': 12345,
-      'eventName': 'ViewContent',
-      'contentType': 'page',
-      'currency': 'CZK',
-      'usingConsentModeV2': true,
-      'eventId': 'EVENT_ID_1'
-    };
-
-    let secondEvent = {
-      'id': 12345,
-      'eventName': 'Lead',
-      'currency': 'CZK',
-      'usingConsentModeV2': true,
-      'eventId': 'EVENT_ID_2'
-    };
-
-    runCode(firstEvent);
-    runCode(secondEvent);
-
-    assertApi('callInWindow').wasNotCalled();
-
-    // sul js finished loading -> queue is flushed
-    loadScriptCallback();
-
-    let tracks = getTrackCalls();
-
-    assertThat(tracks.length, 'Expected 2 tracked events').isEqualTo(2);
-    assertThat(tracks[0].name, 'First tracked event name').isEqualTo('ViewContent');
-    assertThat(tracks[0].eventId, 'First queued event must keep event ID EVENT_ID_1').isEqualTo('EVENT_ID_1');
-    assertThat(tracks[1].name, 'Second tracked event name').isEqualTo('Lead');
-    assertThat(tracks[1].eventId, 'Second queued event must use EVENT_ID_2, not inherit EVENT_ID_1').isEqualTo('EVENT_ID_2');
-- name: Event ID - Queued event without ID does not inherit ID from another event
-  code: |-
-    // First queued tag has an event ID, second one has none.
-    loadScriptImidiately = false;
-
-    let firstEvent = {
-      'id': 12345,
-      'eventName': 'Lead',
-      'currency': 'CZK',
-      'usingConsentModeV2': true,
-      'eventId': 'EVENT_ID_1'
-    };
-
-    let secondEvent = {
-      'id': 12345,
-      'eventName': 'PageView',
-      'currency': 'CZK',
-      'usingConsentModeV2': true
-    };
-
-    runCode(firstEvent);
-    runCode(secondEvent);
-
-    loadScriptCallback();
-
-    let tracks = getTrackCalls();
-
-    assertThat(tracks.length, 'Expected 2 tracked events').isEqualTo(2);
-    assertThat(tracks[0].eventId, 'First queued event must keep event ID EVENT_ID_1').isEqualTo('EVENT_ID_1');
-
-    let secondId = tracks[1].eventId;
-    assertThat(secondId === undefined || secondId === null, 'Second queued event has no event ID, sul js must generate its own').isTrue();
-- name: Event ID - Queued Purchase events derive ID from their own order
-  code: |-
-    loadScriptImidiately = false;
-
-    let firstOrder = {
-      'id': 12345,
-      'eventName': 'Purchase',
-      'contentType': 'product',
-      'currency': 'CZK',
-      'usingConsentModeV2': true,
-      'products': [product],
-      'order': { 'id': 'T_1', 'value': 100 }
-    };
-
-    let secondOrder = {
-      'id': 12345,
-      'eventName': 'Purchase',
-      'contentType': 'product',
-      'currency': 'CZK',
-      'usingConsentModeV2': true,
-      'products': [product],
-      'order': { 'id': 'T_2', 'value': 200 }
-    };
-
-    runCode(firstOrder);
-    runCode(secondOrder);
-
-    loadScriptCallback();
-
-    let tracks = getTrackCalls();
-
-    assertThat(tracks.length, 'Expected 2 tracked events').isEqualTo(2);
-    assertThat(tracks[0].eventId, 'First order must use Purchase__T_1').isEqualTo('Purchase__T_1');
-    assertThat(tracks[1].eventId, 'Second order must use Purchase__T_2').isEqualTo('Purchase__T_2');
-    assertThat(tracks[0].params.order_id, 'First order params').isEqualTo('T_1');
-    assertThat(tracks[1].params.order_id, 'Second order params').isEqualTo('T_2');
-- name: Event ID - Two events after script load keep their own event IDs
-  code: |-
-    // Control scenario - no queue involved, sul js is already loaded.
-    let firstEvent = {
-      'id': 12345,
-      'eventName': 'ViewContent',
-      'contentType': 'page',
-      'currency': 'CZK',
-      'usingConsentModeV2': true,
-      'eventId': 'EVENT_ID_1'
-    };
-
-    let secondEvent = {
-      'id': 12345,
-      'eventName': 'Lead',
-      'currency': 'CZK',
-      'usingConsentModeV2': true,
-      'eventId': 'EVENT_ID_2'
-    };
-
-    runCode(firstEvent);
-    runCode(secondEvent);
-
-    let tracks = getTrackCalls();
-
-    assertThat(tracks.length, 'Expected 2 tracked events').isEqualTo(2);
-    assertThat(tracks[0].eventId, 'First event must keep event ID EVENT_ID_1').isEqualTo('EVENT_ID_1');
-    assertThat(tracks[1].eventId, 'Second event must keep event ID EVENT_ID_2').isEqualTo('EVENT_ID_2');
-- name: Consent Object - Consent Mode v2 disabled without consent object
-  code: |-
-    // Checkbox unticked but the object left empty - the tag must not crash
-    // and must fall back to denied.
-    mockData.usingConsentModeV2 = false;
-
+    // GTM User-Provided Data variable: address as array, _tag_metadata noise
     runCode(mockData);
-
-    assertApi('gtmOnSuccess').wasCalled();
-
-    assertThat(SEM[0].params.consent_mode, 'Missing consent object must default to denied').isEqualTo({
-      'ad_storage': 'denied',
-      'ad_user_data': 'denied',
-      'ad_personalization': 'denied',
-      'analytics_storage': 'denied',
-      'functionality_storage': 'denied'
+    mockData.eventName = 'updateUserData';
+    mockData.user = {
+      email: "john.doe@example.com",
+      phone_number: "+420777123456",
+      address: [{
+        first_name: "John", last_name: "Doe", street: "Downing street 10", city: "London",
+        region: "London District", country: "United Kingdom", postal_code: "12345",
+        _tag_metadata: { first_name: {mode: "m"}, last_name: {mode: "m"} }
+      }],
+      _tag_mode: "MANUAL",
+      _tag_metadata: { email: {mode: "m"}, phone_number: {mode: "m"} }
+    };
+    runCode(mockData);
+    assertThat(SEM[2].command).isEqualTo('updateUserData');
+    assertThat(SEM[2].params).isEqualTo({
+      'em': "john.doe@example.com", 'ph': "+420777123456", 'fn': 'John', 'ln': 'Doe',
+      'ct': 'London', 'sr': 'Downing street 10', 'zp': '12345', 'country': 'United Kingdom', 'region': 'London District'
     });
-- name: Consent Object - Different formats
-  code: |-
-    consentStatus.ad_storage = 'denied';   // CM v2 all denied - must be ignored
-    consentStatus.ad_user_data = 'denied';
-    consentStatus.ad_personalization = 'denied';
-    consentStatus.analytics_storage = 'denied';
-    consentStatus.functionality_storage = 'denied';
 
+    // gtag enhanced conversions: address as object, names on top level
+    resetRun();
+    runCode(mockData);
+    mockData.eventName = 'updateUserData';
+    mockData.user = {
+      email: "john.doe@example.com", phone_number: "+420777123456", first_name: "John", last_name: "Doe",
+      address: { street: "Downing street 10", city: "London", region: "London District", postal_code: "12345", country: "GB" }
+    };
+    runCode(mockData);
+    assertThat(SEM[2].command).isEqualTo('updateUserData');
+    assertThat(SEM[2].params).isEqualTo({
+      'em': "john.doe@example.com", 'ph': "+420777123456", 'fn': 'John', 'ln': 'Doe',
+      'ct': 'London', 'sr': 'Downing street 10', 'region': 'London District', 'zp': '12345', 'country': 'GB'
+    });
+
+    // docs GTM page example: names on top level, no address
+    resetRun();
+    runCode(mockData);
+    mockData.eventName = 'updateUserData';
+    mockData.user = { email: 'jan.novak@email.cz', phone: '+420606666666', first_name: 'Jan', last_name: 'Novák' };
+    runCode(mockData);
+    assertThat(SEM[2].params).isEqualTo({ 'em': 'jan.novak@email.cz', 'ph': '+420606666666', 'fn': 'Jan', 'ln': 'Novák' });
+- name: Event ID - queued and direct events keep their own IDs
+  code: |-
+    // both tags fire before sul js is loaded -> both go through the queue
+    loadScriptImidiately = false;
+    runCode(tagWith({ 'eventName': 'ViewContent', 'contentType': 'page', 'eventId': 'EVENT_ID_1' }));
+    runCode(tagWith({ 'eventName': 'Lead', 'eventId': 'EVENT_ID_2' }));
+    assertThat(SEM.length, 'Nothing may be sent before sul js is loaded').isEqualTo(0);
+    loadScriptCallback();
+    let tracks = getTrackCalls();
+    assertThat(tracks.length).isEqualTo(2);
+    assertThat(tracks[0].name).isEqualTo('ViewContent');
+    assertThat(tracks[0].eventId, 'First queued event must keep EVENT_ID_1').isEqualTo('EVENT_ID_1');
+    assertThat(tracks[1].name).isEqualTo('Lead');
+    assertThat(tracks[1].eventId, 'Second queued event must not inherit EVENT_ID_1').isEqualTo('EVENT_ID_2');
+
+    // queued event without ID must not inherit one
+    resetRun();
+    loadScriptImidiately = false;
+    runCode(tagWith({ 'eventName': 'Lead', 'eventId': 'EVENT_ID_1' }));
+    runCode(tagWith({ 'eventName': 'PageView' }));
+    loadScriptCallback();
+    tracks = getTrackCalls();
+    assertThat(tracks[0].eventId).isEqualTo('EVENT_ID_1');
+    assertThat(tracks[1].eventId === undefined || tracks[1].eventId === null, 'sul js must generate its own ID').isTrue();
+
+    // queued purchases derive ID from their own order
+    resetRun();
+    loadScriptImidiately = false;
+    runCode(tagWith({ 'eventName': 'Purchase', 'contentType': 'product', 'products': [product], 'order': { 'id': 'T_1', 'value': 100 } }));
+    runCode(tagWith({ 'eventName': 'Purchase', 'contentType': 'product', 'products': [product], 'order': { 'id': 'T_2', 'value': 200 } }));
+    loadScriptCallback();
+    tracks = getTrackCalls();
+    assertThat(tracks[0].eventId).isEqualTo('Purchase__T_1');
+    assertThat(tracks[1].eventId).isEqualTo('Purchase__T_2');
+    assertThat(tracks[0].params.order_id).isEqualTo('T_1');
+    assertThat(tracks[1].params.order_id).isEqualTo('T_2');
+
+    // control: no queue, sul js already loaded
+    resetRun();
+    runCode(tagWith({ 'eventName': 'ViewContent', 'contentType': 'page', 'eventId': 'EVENT_ID_1' }));
+    runCode(tagWith({ 'eventName': 'Lead', 'eventId': 'EVENT_ID_2' }));
+    tracks = getTrackCalls();
+    assertThat(tracks[0].eventId).isEqualTo('EVENT_ID_1');
+    assertThat(tracks[1].eventId).isEqualTo('EVENT_ID_2');
+- name: Consent Object - manual consent without Consent Mode v2
+  code: |-
+    // checkbox unticked, object empty -> must not crash, defaults to denied
+    mockData.usingConsentModeV2 = false;
+    runCode(mockData);
+    assertApi('gtmOnSuccess').wasCalled();
+    assertThat(SEM[0].params.consent_mode, 'Missing consent object must default to denied').isEqualTo(allConsent('denied'));
+
+    // different input formats; CM v2 state (all denied) must be ignored
+    resetRun();
+    consentStatus = allConsent('denied');
     mockData.usingConsentModeV2 = false;
     mockData.consentStateObject = {
       'ad_storage': 1, 'ad_user_data': 'granted', 'ad_personalization': true,
       'analytics_storage': 'denied', 'functionality_storage': 0
     };
-
     runCode(mockData);
-
     assertThat(SEM[0].params.consent_mode, 'All three input formats must be parsed').isEqualTo({
       'ad_storage': 'granted', 'ad_user_data': 'granted', 'ad_personalization': 'granted',
       'analytics_storage': 'denied', 'functionality_storage': 'denied'
     });
-- name: Event Params - Product without price
+- name: Consent Listener - registration and updateConsent
   code: |-
-    // Product has no price at all -> unit_price and value must be omitted,
-    // never sent as NaN.
-    mockData.eventName = 'AddToCart';
-    mockData.contentType = 'product';
-    mockData.products = [{
-      'item_id': 'SKU_NO_PRICE',
-      'item_name': 'Produkt bez ceny',
-      'quantity': 2,
-      'item_category': 'Boty'
-    }];
-
+    // listeners registered once per page, even with two tags
     runCode(mockData);
+    runCode(mockData);
+    assertThat(consentListenerRegistrations, 'Exactly 3 listeners, registered once').isEqualTo(3);
+    for (let i = 0; i < CONSENT_TYPES.length; i++) {
+      assertThat(typeof consentListeners[CONSENT_TYPES[i]], 'Listener for ' + CONSENT_TYPES[i]).isEqualTo('function');
+    }
 
-    let expectedParams = {
-      "sem_id": 12345,
-      "currency": "CZK",
-      'content_type': 'product',
-      'contents': [{
-        'id': 'SKU_NO_PRICE',
-        'content_name': 'Produkt bez ceny',
-        'quantity': 2,
-        'content_category': 'Boty'
-      }]
-    };
+    // nothing changed -> nothing sent
+    let before = SEM.length;
+    fireConsentListeners();
+    assertThat(SEM.length, 'Snapshot unchanged -> nothing sent').isEqualTo(before);
 
-    assertHitWasSent('AddToCart', expectedParams);
-    assertThat(SEM[1].params.value, 'value must be omitted, not NaN').isEqualTo(undefined);
+    // denied -> banner accepted -> exactly one updateConsent in documented shape
+    resetRun();
+    consentStatus = allConsent('denied');
+    runCode(mockData);
+    assertThat(SEM.length, 'config -> track').isEqualTo(2);
+    setAdConsent('granted');
+    fireConsentListeners();
+    assertThat(SEM.length, 'Exactly one updateConsent, not three').isEqualTo(3);
+    assertThat(SEM[2].command).isEqualTo('updateConsent');
+    assertThat(SEM[2].params).isEqualTo({
+      'consent_mode': {
+        'ad_storage': 'granted', 'ad_user_data': 'granted', 'ad_personalization': 'granted',
+        'analytics_storage': 'denied', 'functionality_storage': 'denied'
+      }
+    });
+
+    // partial grant and later revoke are reported as is
+    resetRun();
+    setAdConsent('denied');
+    runCode(mockData);
+    consentStatus.ad_storage = 'granted';
+    fireConsentListeners();
+    assertThat(SEM.length).isEqualTo(3);
+    assertThat(SEM[2].command).isEqualTo('updateConsent');
+    assertThat(SEM[2].params.consent_mode.ad_storage).isEqualTo('granted');
+    assertThat(SEM[2].params.consent_mode.ad_user_data).isEqualTo('denied');
+    setAdConsent('denied');
+    fireConsentListeners();
+    assertThat(SEM.length).isEqualTo(4);
+    assertThat(SEM[3].params.consent_mode.ad_storage).isEqualTo('denied');
+
+    // consent granted while sul js is still loading -> read at load time, no extra updateConsent
+    resetRun();
+    loadScriptImidiately = false;
+    setAdConsent('denied');
+    runCode(mockData);
+    setAdConsent('granted');
+    fireConsentListeners();
+    assertThat(SEM.length, 'Listeners are not registered before load -> nothing sent').isEqualTo(0);
+    loadScriptCallback();
+    assertThat(SEM[0].params.consent_mode.ad_storage, 'Config reads the current state').isEqualTo('granted');
+    assertThat(SEM.length, 'config -> track only').isEqualTo(2);
+- name: Consent Listener - user data flush after consent
+  code: |-
+    // user data collected under denied -> stored, not sent; flushed once ad_user_data is granted
+    setAdConsent('denied');
+    mockData.user = user;
+    runCode(mockData);
+    assertThat(SEM.length, 'config -> track only').isEqualTo(2);
+    assertThat(SEM[0].params.user_ids, 'config must not carry user_ids without ad_user_data').isEqualTo(undefined);
+
+    setAdConsent('granted');
+    fireConsentListeners();
+    assertThat(SEM.length, 'updateConsent -> updateUserData').isEqualTo(4);
+    assertThat(SEM[2].command).isEqualTo('updateConsent');
+    assertThat(SEM[3].command, 'Stored user data must be flushed').isEqualTo('updateUserData');
+    assertThat(SEM[3].params).isEqualTo(expectedUserParams);
+
+    // a later tag with the same user data must not send them again
+    let before = SEM.length;
+    mockData.eventName = 'Lead';
+    runCode(mockData);
+    assertThat(SEM.length, 'Only the Lead track').isEqualTo(before + 1);
+    assertThat(SEM[before].command).isEqualTo('track');
+    assertThat(SEM[before].name).isEqualTo('Lead');
+
+    // user data already sent: consent changes without a denied->granted flip of ad_user_data must not resend
+    resetRun();
+    mockData.user = user;
+    runCode(mockData);               // config with user_ids -> updateUserData -> track
+    before = SEM.length;
+    consentStatus.ad_personalization = 'denied';
+    fireConsentListeners();
+    assertThat(SEM.length, 'Only updateConsent').isEqualTo(before + 1);
+    assertThat(SEM[before].command).isEqualTo('updateConsent');
+    before = SEM.length;
+    setAdConsent('denied');
+    fireConsentListeners();
+    assertThat(SEM.length, 'Only updateConsent on revoke').isEqualTo(before + 1);
+    assertThat(SEM[before].command).isEqualTo('updateConsent');
 setup: |2-
 
-  // --------- MOCK DATA ---------
-  let mockData = {
-    'id': 12345,
-    'eventName': 'PageView',
-    'currency': 'CZK',
-    'usingConsentModeV2': true
-  };
+  // --------- FIXTURES (fresh copies per run, see resetRun) ---------
+  function newMockData() {
+    return { 'id': 12345, 'eventName': 'PageView', 'currency': 'CZK', 'usingConsentModeV2': true };
+  }
 
-  let consentStatus = {
-    'ad_storage': 'granted',
-    'ad_personalization': 'granted',
-    'ad_user_data': 'granted',
-    'analytics_storage': 'granted',
-    'functionality_storage': 'granted'
-  };
+  function allConsent(state) {
+    return {
+      'ad_storage': state, 'ad_personalization': state, 'ad_user_data': state,
+      'analytics_storage': state, 'functionality_storage': state
+    };
+  }
 
-  let product = {
-    'item_id': "SKU_12345",
-    'item_name': "Adidas Ultraboost",
-    'price': 3718.18,
-    'fullPrice': 4499,
-    'quantity': 3,
-    'item_category': "Boty",
-    'item_category2': "Sportovní boty",
-    'item_category3': "Běžecké boty"
-  };
+  function newProduct() {
+    return {
+      'item_id': "SKU_12345", 'item_name': "Adidas Ultraboost", 'price': 3718.18, 'fullPrice': 4499, 'quantity': 3,
+      'item_category': "Boty", 'item_category2': "Sportovní boty", 'item_category3': "Běžecké boty"
+    };
+  }
+
+  function newExpectedContent() {
+    return {
+      'id': 'SKU_12345', 'content_name': 'Adidas Ultraboost',
+      'content_category': 'Boty | Sportovní boty | Běžecké boty', 'quantity': 3, 'unit_price': 3718.18
+    };
+  }
 
   let user = {
-    'email': 'pavel@sabatka.net',
-    'phone': '+420111222333',
-    'fname': 'Pavel',
-    'lname': 'Sabatka',
-    'g': 'm',
-    'birth': '19800823',
-    'city': 'Brno',
-    'street': 'Brnenska 1',
-    'postalCode': '60200',
-    'countryCode': 'CZ',
+    'email': 'pavel@sabatka.net', 'phone': '+420111222333', 'fname': 'Pavel', 'lname': 'Sabatka', 'g': 'm',
+    'birth': '19800823', 'city': 'Brno', 'street': 'Brnenska 1', 'postalCode': '60200', 'countryCode': 'CZ',
     'subscription': 'subscription123'
   };
 
-  let loadScriptImidiately = true;
-  let pendingSuccess = [];
-  let pendingFailure = [];
-
-
-  // --------- EXPECTED DATA ------------------
-
   let expectedUserParams = {
-    "fn":"Pavel",
-    "ln":"Sabatka",
-    "ge":"m",
-    "ct":"Brno",
-    "sr":"Brnenska 1",
-    "zp":"60200",
-    "country":"CZ",
-    "db":"19800823",
-    "subscription_id":"subscription123",
-    'em': "pavel@sabatka.net",
-    'ph': "+420111222333",
+    "fn": "Pavel", "ln": "Sabatka", "ge": "m", "ct": "Brno", "sr": "Brnenska 1", "zp": "60200", "country": "CZ",
+    "db": "19800823", "subscription_id": "subscription123", 'em': "pavel@sabatka.net", 'ph': "+420111222333"
   };
 
-  let expectedContent = {
-    'id': 'SKU_12345',
-    'content_name': 'Adidas Ultraboost',
-    'content_category': 'Boty | Sportovní boty | Běžecké boty',
-    'quantity': 3,
-    'unit_price': 3718.18
-  };
+  const CONSENT_TYPES = ['ad_storage', 'ad_user_data', 'ad_personalization'];
 
+  let mockData, consentStatus, product, expectedContent;
+  let loadScriptImidiately, pendingSuccess, pendingFailure;
+  let consentListeners, consentListenerRegistrations;
+  let SEM;
 
-  // --------- RESET TEST ENVIRONMENT ---------
   const log = require('logToConsole');
   const templateStorage = require('templateStorage');
-  templateStorage.clear();
-  let SEM = [];
 
+  // Resets storage, captured calls and fixtures - lets one scenario hold several independent runs.
+  function resetRun() {
+    templateStorage.clear();
+    SEM = [];
+    mockData = newMockData();
+    consentStatus = allConsent('granted');
+    product = newProduct();
+    expectedContent = newExpectedContent();
+    loadScriptImidiately = true;
+    pendingSuccess = [];
+    pendingFailure = [];
+    consentListeners = {};
+    consentListenerRegistrations = 0;
+  }
+  resetRun();
 
+  // builds tag data for multi-tag scenarios
+  function tagWith(overrides) {
+    const d = newMockData();
+    for (const k in overrides) d[k] = overrides[k];
+    return d;
+  }
 
-  // --------- MOCK METHODS ---------
+  function setAdConsent(state) {
+    consentStatus.ad_storage = state;
+    consentStatus.ad_user_data = state;
+    consentStatus.ad_personalization = state;
+  }
 
+  // --------- MOCKS ---------
   mock('injectScript', function(url, success, failure, cacheToken) {
     assertThat(url).isEqualTo('https://l.seznam.cz/sul.js?id=12345');
-    assertThat(cacheToken, 'cacheToken must be set, otherwise every tag loads its own script').isEqualTo('seznam_sem_12345');
+    assertThat(cacheToken, 'cacheToken must be set, otherwise every tag loads its own script').isEqualTo('SEM_CACHE_TOKEN');
 
     if (loadScriptImidiately) {
       success();
@@ -2180,8 +2051,6 @@ setup: |2-
     }
   });
 
-
-  // same name as before, so existing scenarios stay unchanged
   function loadScriptCallback() {
     const cbs = pendingSuccess;
     pendingSuccess = [];
@@ -2194,57 +2063,69 @@ setup: |2-
     for (let i = 0; i < cbs.length; i++) cbs[i]();
   }
 
-
   mock('isConsentGranted', function(name) {
     return consentStatus[name] === 'granted';
   });
 
-  mock('callInWindow', function(tracker, command, param1, param2, param3, param4) {
-    const JSON = require('JSON');
-
-    if (command === 'config' || command === 'updateUserData') {
-      SEM.push({
-        'command': command,
-        'params': JSON.parse(JSON.stringify(param1))
-      });
-
-    } else if (command === 'track') {
-      if (param2) {
-        param2 = JSON.parse(JSON.stringify(param2));
-      }
-      SEM.push({
-        'command': command,
-        'name': param1,
-        'params': param2,
-        'cmdstring': param3,
-        'eventId': param4
-      });
-    } else {
-      assertThat(false, 'Invalid command '+command).isTrue();
-    }
+  mock('addConsentListener', function(consentType, callback) {
+    consentListeners[consentType] = callback;
+    consentListenerRegistrations++;
   });
 
-  // --------- CUSTOM ASSERTATIONS ---------
-  function assertHitWasSent(name, params, eventId) {
-    const JSON = require('JSON');
-    params = JSON.parse(JSON.stringify(params));
-    assertThat(SEM.length, 'Expected only 1 event').isEqualTo(2);
-    assertThat(SEM[0].command, 'First command must be "config"').isEqualTo('config');
-    assertThat(SEM[1].command, 'Second command must be "track"').isEqualTo('track');
-    assertThat(SEM[1].name, 'Event name are not same').isEqualTo(name);
-    assertThat(SEM[1].params, 'Event params are not same').isEqualTo(params);
-    if (eventId) {
-      assertThat(SEM[1].eventId, 'Event ID is not same').isEqualTo(eventId);
+  // Simulates GTM: after a consent update GTM calls the listener of every type separately.
+  function fireConsentListeners() {
+    for (let i = 0; i < CONSENT_TYPES.length; i++) {
+      const type = CONSENT_TYPES[i];
+      if (consentListeners[type]) {
+        consentListeners[type](type, consentStatus[type] === 'granted');
+      }
     }
   }
 
-  // --------- HELPERS ---------
+  mock('callInWindow', function(tracker, command, param1, param2, param3, param4) {
+    const JSON = require('JSON');
+
+    if (command === 'config' || command === 'updateUserData' || command === 'updateConsent') {
+      SEM.push({ 'command': command, 'params': JSON.parse(JSON.stringify(param1)) });
+    } else if (command === 'track') {
+      if (param2) param2 = JSON.parse(JSON.stringify(param2));
+      SEM.push({ 'command': command, 'name': param1, 'params': param2, 'cmdstring': param3, 'eventId': param4 });
+    } else {
+      assertThat(false, 'Invalid command ' + command).isTrue();
+    }
+  });
+
+  // --------- CUSTOM ASSERTIONS ---------
+  function assertHitWasSent(name, params, eventId) {
+    const JSON = require('JSON');
+    params = JSON.parse(JSON.stringify(params));
+    assertThat(SEM.length, 'Expected config -> track only').isEqualTo(2);
+    assertThat(SEM[0].command, 'First command must be config').isEqualTo('config');
+    assertThat(SEM[1].command, 'Second command must be track').isEqualTo('track');
+    assertThat(SEM[1].name, 'Event name differs').isEqualTo(name);
+    assertThat(SEM[1].params, 'Event params differ').isEqualTo(params);
+    if (eventId) {
+      assertThat(SEM[1].eventId, 'Event ID differs').isEqualTo(eventId);
+    }
+  }
+
+  // Purchase with user data: config -> updateUserData -> track
+  function assertPurchaseWasSent(params) {
+    const JSON = require('JSON');
+    params = JSON.parse(JSON.stringify(params));
+    assertThat(SEM.length, 'Expected config -> updateUserData -> track').isEqualTo(3);
+    assertThat(SEM[0].command).isEqualTo('config');
+    assertThat(SEM[1].command).isEqualTo('updateUserData');
+    assertThat(SEM[1].params, 'User params differ').isEqualTo(expectedUserParams);
+    assertThat(SEM[2].command).isEqualTo('track');
+    assertThat(SEM[2].name).isEqualTo('Purchase');
+    assertThat(SEM[2].params, 'Event params differ').isEqualTo(params);
+  }
+
   function getTrackCalls() {
     let tracks = [];
     for (let i = 0; i < SEM.length; i++) {
-      if (SEM[i].command === 'track') {
-        tracks.push(SEM[i]);
-      }
+      if (SEM[i].command === 'track') tracks.push(SEM[i]);
     }
     return tracks;
   }
