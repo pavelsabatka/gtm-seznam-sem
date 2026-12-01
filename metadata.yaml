@@ -4,7 +4,7 @@ documentation: "https://www.sabatka.net/cs/seznam-sem-gtm-template/"
 versions:
   # Latest version  
 
-  - sha: XXXXXX
+  - sha: f2604cb9854d841ede1039e2b33a2946d61409fb
     changeNotes: "v2.10: Multiple IDs can be submitted in SEM ID field, user object accepts user-provided data variable"
     
 
